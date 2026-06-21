@@ -43,6 +43,32 @@ data: <一段 JSON>
 3. 一个或多个 `message_delta`：对顶层 `Message` 对象的更新（主要是 `stop_reason` 与 `usage`）。
 4. `message_stop`：整条消息结束。
 
+> 图：SSE 事件时序图（一次含文本块 + tool_use 块的流式响应）
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as API
+    participant M as 模型
+    C->>A: POST /v1/messages (stream:true)
+    A->>M: 转发请求
+    M-->>A: 开始生成
+    A-->>C: event: message_start (content:[], usage.input_tokens)
+    A-->>C: event: content_block_start (index:0, type:text)
+    loop 文本增量
+        A-->>C: event: content_block_delta (text_delta.text)
+    end
+    A-->>C: event: content_block_stop (index:0)
+    A-->>C: event: content_block_start (index:1, type:tool_use, input:{})
+    loop 工具 input 增量
+        A-->>C: event: content_block_delta (input_json_delta.partial_json)
+    end
+    A-->>C: event: content_block_stop (index:1)
+    A-->>C: event: message_delta (stop_reason:"tool_use", usage 累计)
+    A-->>C: event: message_stop
+    Note over C: 拼接 partial_json 后 JSON.parse 得到完整 input
+```
+
 此外穿插：
 
 - `ping`：保活心跳，可任意数量穿插在流中。
@@ -383,6 +409,25 @@ Tool use 让 Claude 调用你定义的函数（client tools，在应用侧执行
    - `assistant` 消息（原样回传上一步 Claude 的 `content`，含 `tool_use` 块）
    - `user` 消息，其 `content` 数组里放 `tool_result` 块
 5. **Claude 继续**：拿到结果后继续生成最终回答（或再次调用工具，循环往复）。
+
+> 图：tool-use 两轮闭环时序图（用户问天气 → 调 get_weather → 回传 tool_result → 最终回答）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant App as 应用
+    participant API as API
+    participant T as 本地工具
+    U->>App: "旧金山天气如何？"
+    App->>API: 请求1 messages:[user] + tools:[get_weather]
+    API-->>App: stop_reason:"tool_use" + content:[tool_use(id,name,input)]
+    App->>T: 执行 get_weather(input)
+    T-->>App: "15 degrees"
+    App->>API: 请求2 messages:[user, assistant(tool_use), user(tool_result)]
+    Note over App,API: assistant.content 原样回传 tool_use；<br/>user.content 放 tool_result(tool_use_id)
+    API-->>App: stop_reason:"end_turn" + 最终文本回答
+    App-->>U: "旧金山现在 15 度。"
+```
 
 #### `tool_result` content block 结构
 

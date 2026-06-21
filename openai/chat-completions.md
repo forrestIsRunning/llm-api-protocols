@@ -283,6 +283,24 @@ OpenAI 当前的 LLM 调用接口有三套：
 
 设置 `"stream": true` 后，响应以 **SSE（Server-Sent Events）** 格式逐 chunk 返回，每个 chunk 是一个 `ChatCompletionChunk` 对象。
 
+> 图：流式 SSE chunks 时序（delta 增量 → finish_reason → data:[DONE]）
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as API
+    C->>A: POST /v1/chat/completions (stream:true, stream_options.include_usage:true)
+    A-->>C: chunk: delta.role="assistant", delta.content="", finish_reason:null
+    loop 文本增量
+        A-->>C: chunk: delta.content="<text>", finish_reason:null
+    end
+    A-->>C: chunk: delta={}, finish_reason:"stop"
+    opt include_usage=true
+        A-->>C: chunk: choices=[], usage={prompt_tokens,completion_tokens}
+    end
+    A-->>C: data: [DONE]
+```
+
 ### 6.1 数据格式
 
 ```
@@ -399,6 +417,25 @@ Tool calling 是一个多步对话，典型流程：
 3. 应用侧执行对应函数，得到结果
 4. 把结果以 role=tool 消息回传（tool_call_id 对应）
 5. 模型基于结果继续生成（或再次调用工具）
+```
+
+> 图：tool calling 多轮闭环（assistant.tool_calls → tool role 回传 → 继续生成）
+
+```mermaid
+sequenceDiagram
+    participant U as 用户
+    participant App as 应用
+    participant API as API
+    participant F as 本地函数
+    U->>App: "巴黎天气如何？"
+    App->>API: 请求1 messages:[user] + tools:[get_weather]
+    API-->>App: choices[].message.tool_calls[id=call_abc], finish_reason:"tool_calls"
+    App->>F: 执行 get_weather(arguments)
+    F-->>App: "18°C, sunny"
+    App->>API: 请求2 messages:[user, assistant(tool_calls), tool(tool_call_id=call_abc)]
+    Note over App,API: assistant.content 可为 null；<br/>tool 消息 tool_call_id 须一一对应
+    API-->>App: choices[].message.content="It's 18°C...", finish_reason:"stop"
+    App-->>U: "巴黎 18°C，晴天。"
 ```
 
 #### 第 1 步：发起请求

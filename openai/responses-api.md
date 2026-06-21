@@ -277,6 +277,28 @@ Responses API 的核心创新：把常用工具**内置进协议层**，由 Open
 
 ### 5.3 为什么把工具内置进协议层
 
+> 图：function（手搓工具）vs built-in tool（平台工具）调用流程差异
+
+```mermaid
+sequenceDiagram
+    participant App as 应用
+    participant API as Responses API
+    participant Exec as 执行方
+    Note over App,Exec: 左：function（客户端执行，多轮往返）
+    App->>API: 请求 + tools:[function:get_weather]
+    API-->>App: output: function_call(call_id, arguments)
+    API-->>App: status:"incomplete"
+    App->>Exec: 本地执行 get_weather
+    Exec-->>App: 结果
+    App->>API: 第二轮 input:[function_call, function_call_output(call_id)]
+    API-->>App: output: message(最终回答), status:"completed"
+    Note over App,Exec: 右：built-in tool（如 web_search，OpenAI 托管，一次请求内闭环）
+    App->>API: 请求 + tools:[web_search]
+    API->>Exec: OpenAI 内部托管执行搜索
+    Exec-->>API: 搜索结果
+    API-->>App: output:[web_search_call, message], status:"completed"
+```
+
 1. **消除客户端编排循环**：Chat Completions 时代，你得自己写「模型说要调工具 → 你执行 → 把结果塞回 messages → 再请求」的循环。内置工具让这个 loop 在一次 API 请求内完成。
 2. **OpenAI 托管执行**：web_search、file_search、code_interpreter 由 OpenAI 基础设施运行，你不用自己搭搜索服务、向量库、Python 沙箱。
 3. **统一计费与可观测**：工具调用的 token、费用、结果都收口在同一个 response 对象里。
@@ -476,27 +498,18 @@ Responses API 的 stateful 特性靠 `previous_response_id` + `store` 实现。
 
 ### 8.1 闭环流程
 
-```
-┌─────────────┐     请求1      ┌──────────────┐
-│  Client     │ ─────────────▶ │ OpenAI       │
-│             │   input +      │ (store=true) │
-│             │   store=true   │              │
-│             │ ◀───────────── │ resp_001     │
-│  resp_001   │   response    │ (已存储)     │
-└─────────────┘                └──────────────┘
-       │
-       │  请求2：previous_response_id=resp_001 + 新 input
-       ▼
-┌─────────────┐                ┌──────────────┐
-│  Client     │ ─────────────▶ │ OpenAI       │
-│             │                │ 自动把 resp_001│
-│             │                │ 的 output 当 │
-│             │                │ 作本轮 input  │
-│             │ ◀───────────── │ resp_002     │
-│  resp_002   │   response     │ (previous_   │
-│             │                │  response_id │
-│             │                │  = resp_001) │
-└─────────────┘                └──────────────┘
+> 图：previous_response_id 状态续接时序（首请求拿 resp_001 → 第二轮带 previous_response_id → 服务端自动续上下文）
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant API as API (store:true)
+    C->>API: 请求1 input:"我叫小明..." + store:true
+    API-->>C: resp_001 (id 已存储, output_text)
+    C->>API: 请求2 previous_response_id:"resp_001" + 新 input:"我叫什么？"
+    Note over API: 自动把 resp_001 的 output 注入本轮上下文
+    API-->>C: resp_002 (previous_response_id:"resp_001")
+    Note over C: 无需重发历史，上轮 tokens 仍计费
 ```
 
 1. **首请求**：`input` + `store: true` → 返回 `resp_001`，服务端存储。
