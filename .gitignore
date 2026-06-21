@@ -1,0 +1,9 @@
+# OMC orchestration state (hook artifacts, not research content)
+.omc/
+
+# OS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
